@@ -3,7 +3,7 @@ name = "SigmaOS-thermal-zones"
 tier = 2
 stability = "scaffold"
 language = "rust"
-description = "thermal-zones component"
+description = "Thermal Zones"
 upstream = []
 
 [contract]
