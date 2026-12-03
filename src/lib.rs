@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-thermal-zones: thermal zones component model.
 //!
 //! Real implementation: zones, events, validation, deterministic storage.

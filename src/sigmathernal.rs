@@ -1,9 +1,9 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 SigmaOS Contributors
 
 //! SigmaThermal - Thermal Management Daemon
 //!
-//! SigmaThermal provides thermal management for SigmaOS, inspired by thermald and systemd-thermal from Linux.
+//! SigmaThermal provides thermal management for SigmaOS, SigmaOS-native component
 
 extern crate alloc;
 
