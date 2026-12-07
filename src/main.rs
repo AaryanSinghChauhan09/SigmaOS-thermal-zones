@@ -1,20 +1,16 @@
-//! SigmaOS-thermal-zones — CLI over the persistent zone store.
+//! SigmaOS-thermal-zones — thermal monitoring CLI.
 //!
 //! Commands:
-//!   zone add <id> <name> [kind] [detail]
-//!   zone list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   thermal zones                 List thermal zones + temps
+//!   thermal trips [ZONE_TYPE]     Show trip points
+//!   thermal cooling               List cooling devices
+//!   thermal hottest               Hottest zone
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_THERMAL_ZONES_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/thermal-zones.db`.
+//! Reads /sys/class/thermal (SIGMAOS_SYSFS_ROOT override).
 
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use thermal_zones::{Event, ThermalZones, Zone};
+use thermal_zones::ThermalZones;
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-thermal-zones: {msg}");
@@ -23,142 +19,91 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: sigmaos-thermal-zones [--store PATH] <command>\n\
+        "usage: sigmaos-thermal-zones <command>\n\
          \n\
          commands:\n\
-         \x20 zone add <id> <name> [kind] [detail]\n\
-         \x20 zone list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+         \x20 zones\n\
+         \x20 trips [ZONE_TYPE]\n\
+         \x20 cooling\n\
+         \x20 hottest"
     );
     std::process::exit(2);
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_THERMAL_ZONES_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/thermal-zones.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/thermal-zones.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("thermal-zones.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         usage();
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match ThermalZones::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "zone" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_zone(Zone {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    let tz = ThermalZones::new();
+    match args[0].as_str() {
+        "zones" => match tz.zones() {
+            Ok(zones) => {
+                for z in zones {
+                    let temp = z
+                        .temp_c
+                        .map(|c| format!("{c}C"))
+                        .unwrap_or_else(|| "n/a".into());
+                    println!("{} {:<16} {}", z.name, z.kind, temp);
                 }
+                ExitCode::SUCCESS
             }
-            Some("list") => {
-                for it in store.zones() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
+            Err(e) => fail(e),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "trips" => {
+            let filter = args.get(1).cloned();
+            match tz.zones() {
+                Ok(zones) => {
+                    for z in zones {
+                        if let Some(f) = &filter {
+                            if &z.kind != f && &z.name != f {
+                                continue;
+                            }
+                        }
+                        println!("{} ({})", z.name, z.kind);
+                        for tp in &z.trip_points {
+                            println!("  {:<10} {}C", tp.kind, tp.temp_mc / 1000);
+                        }
+                    }
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(e),
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("zones: {}", store.zone_count());
-            println!("events: {}", store.event_count());
         }
+        "cooling" => match tz.cooling_devices() {
+            Ok(devs) => {
+                for d in devs {
+                    println!(
+                        "{} state {}/{}",
+                        d.name,
+                        d.cur_state
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".into()),
+                        d.max_state
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".into())
+                    );
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        "hottest" => match tz.hottest() {
+            Ok(Some(z)) => {
+                println!(
+                    "{} ({}) {:.1}C",
+                    z.name,
+                    z.kind,
+                    z.temp_mc.unwrap_or(0) as f64 / 1000.0
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(None) => {
+                println!("no thermal zones reporting");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }

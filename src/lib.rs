@@ -1,181 +1,180 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-thermal-zones: thermal zones component model.
+//! SigmaOS-thermal-zones: real thermal zone monitoring via sysfs.
 //!
-//! Real implementation: zones, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Reads `/sys/class/thermal` — `thermal_zoneN` temperature (millideg
+//! C), type, and trip-point files; `cooling_deviceN` cur/max state.
+//! Sysfs root overridable via `SIGMAOS_SYSFS_ROOT` for tests.
 
-/// Thermal management daemon: zones, cooling devices, policies.
-pub mod sigmathernal;
-
-use std::collections::BTreeMap;
 use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Zone {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
+use std::path::PathBuf;
 
 #[derive(Debug)]
-pub enum ThermalZonesError {
-    EmptyZoneName,
-    DuplicateZone(String),
-    EmptyEventSubject,
+pub enum ThermalError {
     Io(std::io::Error),
-    CorruptLine(usize),
 }
 
-impl fmt::Display for ThermalZonesError {
+impl fmt::Display for ThermalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyZoneName => write!(f, "zone name must not be empty"),
-            Self::DuplicateZone(id) => write!(f, "duplicate zone {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
             Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
         }
     }
 }
 
-impl std::error::Error for ThermalZonesError {}
+impl std::error::Error for ThermalError {}
 
-pub struct ThermalZones {
+impl From<std::io::Error> for ThermalError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// One thermal trip point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TripPoint {
+    /// e.g. "critical", "passive", "active".
+    pub kind: String,
+    /// Temperature in millidegrees Celsius.
+    pub temp_mc: i64,
+}
+
+/// A `thermal_zoneN` device.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThermalZone {
+    /// sysfs device name (`thermal_zone0`).
     pub name: String,
-    zones: BTreeMap<String, Zone>,
-    events: BTreeMap<String, Event>,
+    /// Zone type (`acpitz`, `x86_pkg_temp`, ...).
+    pub kind: String,
+    /// Current temperature in millidegrees Celsius.
+    pub temp_mc: Option<i64>,
+    /// Temperature in whole degrees (rounded down), if known.
+    pub temp_c: Option<i64>,
+    pub trip_points: Vec<TripPoint>,
+}
+
+/// A `cooling_deviceN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoolingDevice {
+    pub name: String,
+    pub cur_state: Option<u32>,
+    pub max_state: Option<u32>,
+}
+
+/// sysfs thermal backend.
+pub struct ThermalZones {
+    root: PathBuf,
 }
 
 impl ThermalZones {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            zones: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
+    /// `/sys/class/thermal`; `SIGMAOS_SYSFS_ROOT` overrides (tests).
+    pub fn new() -> Self {
+        let root = std::env::var_os("SIGMAOS_SYSFS_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/sys/class/thermal"));
+        Self { root }
     }
 
-    pub fn add_zone(&mut self, item: Zone) -> Result<(), ThermalZonesError> {
-        if item.name.trim().is_empty() {
-            return Err(ThermalZonesError::EmptyZoneName);
-        }
-        let id = item.id.clone();
-        if self.zones.contains_key(&id) {
-            return Err(ThermalZonesError::DuplicateZone(id.clone()));
-        }
-        self.zones.insert(id, item);
-        Ok(())
+    pub fn with_root(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
     }
 
-    pub fn zone_count(&self) -> usize {
-        self.zones.len()
+    fn read_num(&self, path: &std::path::Path) -> Option<i64> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok())
     }
 
-    pub fn get_zone(&self, id: &str) -> Option<&Zone> {
-        self.zones.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ThermalZonesError> {
-        if event.subject.trim().is_empty() {
-            return Err(ThermalZonesError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn zones(&self) -> impl Iterator<Item = &Zone> {
-        self.zones.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.zones.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ThermalZonesError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ThermalZonesError::Io(e)),
+    /// All thermal zones, sorted by zone number.
+    pub fn zones(&self) -> Result<Vec<ThermalZone>, ThermalError> {
+        let mut zones = Vec::new();
+        let rd = match std::fs::read_dir(&self.root) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(zones),
+            Err(e) => return Err(e.into()),
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ThermalZonesError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_zone(Zone {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+        for ent in rd {
+            let ent = ent?;
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("thermal_zone") {
+                continue;
+            }
+            let dir = ent.path();
+            let kind = std::fs::read_to_string(dir.join("type"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let temp_mc = self.read_num(&dir.join("temp"));
+            let temp_c = temp_mc.map(|t| t / 1000);
+            let trip_points = self.trip_points(&dir);
+            zones.push(ThermalZone {
+                name: name.clone(),
+                kind,
+                temp_mc,
+                temp_c,
+                trip_points,
+            });
+        }
+        zones.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(zones)
+    }
+
+    fn trip_points(&self, zone_dir: &std::path::Path) -> Vec<TripPoint> {
+        let mut out = Vec::new();
+        for i in 0..16 {
+            let kind_path = zone_dir.join(format!("trip_point_{i}_type"));
+            let temp_path = zone_dir.join(format!("trip_point_{i}_temp"));
+            if let (Ok(kind), Some(temp)) = (
+                std::fs::read_to_string(&kind_path),
+                self.read_num(&temp_path),
+            ) {
+                out.push(TripPoint {
+                    kind: kind.trim().to_string(),
+                    temp_mc: temp,
+                });
+            } else {
+                break;
             }
         }
-        Ok(store)
+        out
+    }
+
+    /// All cooling devices.
+    pub fn cooling_devices(&self) -> Result<Vec<CoolingDevice>, ThermalError> {
+        let mut devs = Vec::new();
+        let rd = match std::fs::read_dir(&self.root) {
+            Ok(r) => r,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(devs),
+            Err(e) => return Err(e.into()),
+        };
+        for ent in rd {
+            let ent = ent?;
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("cooling_device") {
+                continue;
+            }
+            let dir = ent.path();
+            devs.push(CoolingDevice {
+                name,
+                cur_state: self.read_num(&dir.join("cur_state")).map(|v| v as u32),
+                max_state: self.read_num(&dir.join("max_state")).map(|v| v as u32),
+            });
+        }
+        devs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(devs)
+    }
+
+    /// Hottest zone by temperature (millidegrees), if any zone reports.
+    pub fn hottest(&self) -> Result<Option<ThermalZone>, ThermalError> {
+        Ok(self
+            .zones()?
+            .into_iter()
+            .filter(|z| z.temp_mc.is_some())
+            .max_by_key(|z| z.temp_mc.unwrap()))
+    }
+}
+
+impl Default for ThermalZones {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -183,61 +182,65 @@ impl ThermalZones {
 mod tests {
     use super::*;
 
-    fn sample_zone(id: &str, name: &str) -> Zone {
-        Zone {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    fn fake_thermal(tag: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("sigmaos-thermal-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let z0 = root.join("thermal_zone0");
+        std::fs::create_dir_all(&z0).unwrap();
+        std::fs::write(z0.join("type"), "acpitz\n").unwrap();
+        std::fs::write(z0.join("temp"), "27800\n").unwrap();
+        std::fs::write(z0.join("trip_point_0_type"), "critical\n").unwrap();
+        std::fs::write(z0.join("trip_point_0_temp"), "98000\n").unwrap();
+        let z1 = root.join("thermal_zone1");
+        std::fs::create_dir_all(&z1).unwrap();
+        std::fs::write(z1.join("type"), "x86_pkg_temp\n").unwrap();
+        std::fs::write(z1.join("temp"), "45000\n").unwrap();
+        let c0 = root.join("cooling_device0");
+        std::fs::create_dir_all(&c0).unwrap();
+        std::fs::write(c0.join("cur_state"), "2\n").unwrap();
+        std::fs::write(c0.join("max_state"), "9\n").unwrap();
+        root
     }
 
     #[test]
-    fn test_create() {
-        let m = ThermalZones::new("ThermalZones");
-        assert_eq!(m.name, "ThermalZones");
-        assert_eq!(m.zone_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn test_zones_parsed() {
+        let root = fake_thermal("a");
+        let tz = ThermalZones::with_root(&root);
+        let zones = tz.zones().unwrap();
+        assert_eq!(zones.len(), 2);
+        let acpitz = zones.iter().find(|z| z.kind == "acpitz").unwrap();
+        assert_eq!(acpitz.temp_mc, Some(27800));
+        assert_eq!(acpitz.temp_c, Some(27));
+        assert_eq!(acpitz.trip_points.len(), 1);
+        assert_eq!(acpitz.trip_points[0].kind, "critical");
+        assert_eq!(acpitz.trip_points[0].temp_mc, 98000);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn test_add_zone() {
-        let mut m = ThermalZones::new("ThermalZones");
-        m.add_zone(sample_zone("a1", "Alpha")).unwrap();
-        assert_eq!(m.zone_count(), 1);
-        assert!(m.get_zone("a1").is_some());
+    fn test_cooling_devices() {
+        let root = fake_thermal("b");
+        let devs = ThermalZones::with_root(&root).cooling_devices().unwrap();
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].cur_state, Some(2));
+        assert_eq!(devs[0].max_state, Some(9));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ThermalZones::new("ThermalZones");
-        assert!(m.add_zone(sample_zone("x", "   ")).is_err());
+    fn test_hottest() {
+        let root = fake_thermal("c");
+        let h = ThermalZones::with_root(&root).hottest().unwrap().unwrap();
+        assert_eq!(h.kind, "x86_pkg_temp"); // 45C > 27.8C
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ThermalZones::new("ThermalZones");
-        m.add_zone(sample_zone("x", "One")).unwrap();
-        assert!(m.add_zone(sample_zone("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ThermalZones::new("ThermalZones");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn test_missing_dir_empty() {
+        let tz = ThermalZones::with_root("/nonexistent-thermal");
+        assert!(tz.zones().unwrap().is_empty());
+        assert!(tz.cooling_devices().unwrap().is_empty());
+        assert!(tz.hottest().unwrap().is_none());
     }
 }
