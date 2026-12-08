@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn test_set_thermal_policy_convenience() {
-        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_sigmathernal();
 
         {
@@ -612,7 +612,7 @@ mod tests {
 
     #[test]
     fn test_update_temperature_convenience() {
-        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         init_sigmathernal();
 
         {
