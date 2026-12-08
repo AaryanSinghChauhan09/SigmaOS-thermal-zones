@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-thermal-zones — thermal monitoring CLI.
 //!
 //! Commands:
