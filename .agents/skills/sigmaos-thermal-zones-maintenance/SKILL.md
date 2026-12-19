@@ -1,6 +1,6 @@
 ---
 name: sigmaos-thermal-zones-maintenance
-description: Maintain SigmaOS-thermal-zones (system): Thermal Zones
+description: "Maintain SigmaOS-thermal-zones (system): Thermal Zones"
 ---
 
 # SigmaOS-thermal-zones Maintenance & Parity Skill
