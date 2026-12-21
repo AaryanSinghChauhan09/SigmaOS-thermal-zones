@@ -3,7 +3,7 @@ name = "SigmaOS-thermal-zones"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "SigmaOS-thermal-zones — Hardware component for SigmaOS."
+description = "real thermal zone monitoring via sysfs"
 upstream = []
 
 [contract]
