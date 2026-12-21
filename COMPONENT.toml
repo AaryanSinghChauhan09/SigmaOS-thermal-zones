@@ -7,7 +7,7 @@ description = "real thermal zone monitoring via sysfs"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-thermal-zones"]
 depends_on = []
 
 [maturity]
