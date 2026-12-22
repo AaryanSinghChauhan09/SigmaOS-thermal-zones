@@ -1,6 +1,6 @@
 # SigmaOS-thermal-zones
 
-- **Description:** SigmaOS-thermal-zones — Hardware component for SigmaOS.
+- **Description:** real thermal zone monitoring via sysfs
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 3 source file(s), ~991 non-empty LOC
 - **Tests:** `tests/` present

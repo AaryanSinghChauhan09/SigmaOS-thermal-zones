@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Thermal Zones
+- **Description:** real thermal zone monitoring via sysfs
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-thermal-zones` · Version `0.1.0` · Kind `hardware` · Category `Hardware`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
