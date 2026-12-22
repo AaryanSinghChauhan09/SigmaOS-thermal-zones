@@ -4,7 +4,7 @@ Thermal Zones
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-thermal-zones`
 - **Maturity:** Implemented
 - **Language:** rust
 
